@@ -4,9 +4,9 @@
 //! width-wrapped [`Text`]. Supported constructs: headings, paragraphs, inline
 //! emphasis/strong/strikethrough, inline code, links and images, bullet and
 //! ordered lists (nested), task-list checkboxes, block quotes, fenced/indented
-//! code blocks, and thematic breaks.
+//! code blocks, tables, and thematic breaks.
 
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 
@@ -65,6 +65,10 @@ pub struct Theme {
     pub marker: Style,
     /// Thematic break (horizontal rule).
     pub rule: Style,
+    /// Table frame: borders and column separators.
+    pub table_border: Style,
+    /// Table header-row text, merged onto the cell's own inline styles.
+    pub table_header: Style,
 }
 
 impl Default for Theme {
@@ -90,6 +94,8 @@ impl Default for Theme {
             quote: Style::new().fg(Color::Gray).add_modifier(Modifier::ITALIC),
             marker: Style::new().fg(Color::Yellow),
             rule: Style::new().fg(Color::DarkGray),
+            table_border: Style::new().fg(Color::DarkGray),
+            table_header: Style::new().fg(Color::Cyan).add_modifier(bold),
         }
     }
 }
@@ -117,7 +123,44 @@ struct Renderer<'t> {
     pending_marker: Option<Span<'static>>,
     /// Accumulator for the current fenced/indented code block.
     code: Option<String>,
+    /// Accumulator for the table currently being parsed.
+    table: Option<TableState>,
 }
+
+/// One table under construction: its column alignments, header cells, body
+/// rows, and the cells of the row being parsed right now.
+struct TableState {
+    /// Alignment per column, from the delimiter row.
+    aligns: Vec<Alignment>,
+    /// Header cells, empty for a headerless table.
+    head: Vec<Vec<Glyph>>,
+    /// Body rows, each a list of cells.
+    rows: Vec<Vec<Vec<Glyph>>>,
+    /// Cells collected so far for the row in progress.
+    cur: Vec<Vec<Glyph>>,
+    /// Whether the cells in progress belong to the header.
+    in_head: bool,
+}
+
+impl TableState {
+    fn new(aligns: Vec<Alignment>) -> Self {
+        Self {
+            aligns,
+            head: Vec::new(),
+            rows: Vec::new(),
+            cur: Vec::new(),
+            in_head: false,
+        }
+    }
+
+    /// Every row, header first, for width measurement.
+    fn all_rows(&self) -> impl Iterator<Item = &Vec<Vec<Glyph>>> {
+        std::iter::once(&self.head).chain(self.rows.iter())
+    }
+}
+
+/// Blank columns a cell gets on either side of its text.
+const CELL_PAD: usize = 2;
 
 impl<'t> Renderer<'t> {
     fn new(theme: &'t Theme, width: usize) -> Self {
@@ -132,11 +175,13 @@ impl<'t> Renderer<'t> {
             lists: Vec::new(),
             pending_marker: None,
             code: None,
+            table: None,
         }
     }
 
     fn run(mut self, content: &str) -> Text<'static> {
-        let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+        let opts =
+            Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
         for event in Parser::new_ext(content, opts) {
             self.event(event);
         }
@@ -242,6 +287,15 @@ impl<'t> Renderer<'t> {
             Tag::Strong => self.push_style(Style::new().add_modifier(Modifier::BOLD)),
             Tag::Strikethrough => self.push_style(Style::new().add_modifier(Modifier::CROSSED_OUT)),
             Tag::Link { .. } | Tag::Image { .. } => self.push_style(self.theme.link),
+            Tag::Table(aligns) => {
+                self.flush_inline();
+                self.table = Some(TableState::new(aligns.clone()));
+            }
+            Tag::TableHead => {
+                if let Some(table) = self.table.as_mut() {
+                    table.in_head = true;
+                }
+            }
             _ => {}
         }
     }
@@ -277,6 +331,25 @@ impl<'t> Renderer<'t> {
             | TagEnd::Strikethrough
             | TagEnd::Link
             | TagEnd::Image => self.pop_style(),
+            TagEnd::TableCell => {
+                let cell = std::mem::take(&mut self.inline);
+                if let Some(table) = self.table.as_mut() {
+                    table.cur.push(cell);
+                }
+            }
+            TagEnd::TableHead => {
+                if let Some(table) = self.table.as_mut() {
+                    table.head = std::mem::take(&mut table.cur);
+                    table.in_head = false;
+                }
+            }
+            TagEnd::TableRow => {
+                if let Some(table) = self.table.as_mut() {
+                    let row = std::mem::take(&mut table.cur);
+                    table.rows.push(row);
+                }
+            }
+            TagEnd::Table => self.flush_table(),
             _ => {}
         }
     }
@@ -395,6 +468,86 @@ impl<'t> Renderer<'t> {
         self.blank();
     }
 
+    /// Lay the finished table out as a bordered grid and emit its lines.
+    fn flush_table(&mut self) {
+        let Some(table) = self.table.take() else {
+            return;
+        };
+        let cols = table.all_rows().map(Vec::len).max().unwrap_or(0);
+        if cols == 0 {
+            return;
+        }
+        // Columns left for text once the frame and cell padding are paid for.
+        let frame = self.prefix_width() + cols + 1 + cols * CELL_PAD;
+        let avail = self.width.saturating_sub(frame).max(cols);
+        let widths = column_widths(&table, cols, avail);
+
+        self.table_border(&widths, '┌', '┬', '┐');
+        if !table.head.is_empty() {
+            let head: Vec<Vec<Glyph>> = table
+                .head
+                .iter()
+                .map(|cell| {
+                    cell.iter()
+                        .map(|&(ch, st)| (ch, st.patch(self.theme.table_header)))
+                        .collect()
+                })
+                .collect();
+            self.table_row(&head, &widths, &table.aligns);
+            self.table_border(&widths, '├', '┼', '┤');
+        }
+        for row in &table.rows {
+            self.table_row(row, &widths, &table.aligns);
+        }
+        self.table_border(&widths, '└', '┴', '┘');
+        self.blank();
+    }
+
+    /// Emit one horizontal rule of the table frame.
+    fn table_border(&mut self, widths: &[usize], left: char, mid: char, right: char) {
+        let mut bar = String::from(left);
+        for (i, w) in widths.iter().enumerate() {
+            if i > 0 {
+                bar.push(mid);
+            }
+            bar.push_str(&"─".repeat(w + CELL_PAD));
+        }
+        bar.push(right);
+        let mut spans = self.prefix(false);
+        spans.push(Span::styled(bar, self.theme.table_border));
+        self.out.push(Line::from(spans));
+    }
+
+    /// Emit one row: cells are wrapped to their column width, so a row is as
+    /// tall as its tallest cell.
+    fn table_row(&mut self, row: &[Vec<Glyph>], widths: &[usize], aligns: &[Alignment]) {
+        let empty: Vec<Glyph> = Vec::new();
+        let cells: Vec<Vec<Vec<Glyph>>> = widths
+            .iter()
+            .enumerate()
+            .map(|(i, &w)| wrap_glyphs(row.get(i).unwrap_or(&empty), w))
+            .collect();
+        let height = cells.iter().map(Vec::len).max().unwrap_or(1).max(1);
+        let quoted = self.quotes > 0;
+
+        for r in 0..height {
+            let mut spans = self.prefix(false);
+            for (i, &w) in widths.iter().enumerate() {
+                spans.push(Span::styled("│ ", self.theme.table_border));
+                let text = cells[i].get(r).map_or(&empty[..], Vec::as_slice);
+                let align = aligns.get(i).copied().unwrap_or(Alignment::None);
+                let (lead, tail) = cell_pad(w.saturating_sub(text.len()), align);
+                if lead > 0 {
+                    spans.push(Span::raw(" ".repeat(lead)));
+                }
+                spans.extend(group_spans(text, quoted, self.theme));
+                spans.push(Span::raw(" ".repeat(tail + 1)));
+            }
+            spans.push(Span::styled("│", self.theme.table_border));
+            self.out.push(Line::from(spans));
+        }
+    }
+
     fn rule(&mut self) {
         self.flush_inline();
         let dashes = "─".repeat(self.width.max(1));
@@ -443,6 +596,84 @@ fn group_spans(word: &[Glyph], quoted: bool, theme: &Theme) -> Vec<Span<'static>
         spans.push(Span::styled(buf, s));
     }
     spans
+}
+
+/// Natural column widths (widest cell per column), shrunk one column at a
+/// time — always the widest — until they fit `avail` text columns.
+fn column_widths(table: &TableState, cols: usize, avail: usize) -> Vec<usize> {
+    let mut widths = vec![1usize; cols];
+    for row in table.all_rows() {
+        for (i, cell) in row.iter().enumerate() {
+            widths[i] = widths[i].max(cell.len());
+        }
+    }
+    let mut total: usize = widths.iter().sum();
+    while total > avail {
+        let max = widths.iter().copied().max().unwrap_or(0);
+        if max <= 1 {
+            break;
+        }
+        let widest = widths.iter().position(|&w| w == max).unwrap_or(0);
+        widths[widest] -= 1;
+        total -= 1;
+    }
+    widths
+}
+
+/// Split the leftover column space into leading and trailing padding.
+fn cell_pad(slack: usize, align: Alignment) -> (usize, usize) {
+    match align {
+        Alignment::Right => (slack, 0),
+        Alignment::Center => (slack / 2, slack - slack / 2),
+        _ => (0, slack),
+    }
+}
+
+/// Wrap one cell's glyphs to `width`, breaking on whitespace and splitting
+/// words too long to fit on a line of their own.
+fn wrap_glyphs(cell: &[Glyph], width: usize) -> Vec<Vec<Glyph>> {
+    let width = width.max(1);
+    let mut lines: Vec<Vec<Glyph>> = Vec::new();
+    let mut line: Vec<Glyph> = Vec::new();
+
+    for word in split_words(cell) {
+        if !line.is_empty() {
+            if line.len() + 1 + word.len() > width {
+                lines.push(std::mem::take(&mut line));
+            } else {
+                line.push((' ', word[0].1));
+            }
+        }
+        for &glyph in &word {
+            if line.len() == width {
+                lines.push(std::mem::take(&mut line));
+            }
+            line.push(glyph);
+        }
+    }
+    if !line.is_empty() || lines.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// Split a cell's glyphs into words, dropping the whitespace between them.
+fn split_words(cell: &[Glyph]) -> Vec<Vec<Glyph>> {
+    let mut words = Vec::new();
+    let mut word: Vec<Glyph> = Vec::new();
+    for &(ch, st) in cell {
+        if ch.is_whitespace() {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+        } else {
+            word.push((ch, st));
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
 }
 
 fn heading_index(level: HeadingLevel) -> usize {
@@ -517,6 +748,34 @@ mod tests {
     fn block_quote_gets_gutter() {
         let t = MarkdownView::new().render("> quoted", 80);
         assert!(plain(&t).iter().any(|l| l.starts_with("│ ")));
+    }
+
+    #[test]
+    fn table_gets_a_frame_and_aligned_columns() {
+        let src = "| a | b |\n| - | - |\n| 1 | 2 |";
+        let lines = plain(&MarkdownView::new().render(src, 40));
+        assert!(lines.iter().any(|l| l.starts_with('┌')), "{lines:?}");
+        assert!(lines.iter().any(|l| l == "│ a │ b │"), "{lines:?}");
+        assert!(lines.iter().any(|l| l == "│ 1 │ 2 │"), "{lines:?}");
+        assert!(lines.iter().any(|l| l.starts_with('└')), "{lines:?}");
+    }
+
+    #[test]
+    fn table_honours_column_alignment() {
+        let src = "| num |\n| --: |\n| 1 |";
+        let lines = plain(&MarkdownView::new().render(src, 40));
+        assert!(lines.iter().any(|l| l == "│   1 │"), "{lines:?}");
+    }
+
+    #[test]
+    fn table_wraps_cells_to_fit_width() {
+        let src = "| alpha beta | gamma delta |\n| --- | --- |\n| one two three | four |";
+        let lines = plain(&MarkdownView::new().render(src, 24));
+        for line in &lines {
+            assert!(line.chars().count() <= 24, "overflow: {line:?}");
+        }
+        // A wrapped cell stacks extra rows inside the same frame.
+        assert!(lines.iter().filter(|l| l.starts_with('│')).count() > 2);
     }
 
     #[test]

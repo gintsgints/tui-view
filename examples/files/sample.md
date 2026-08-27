@@ -46,6 +46,22 @@ fn main() {
 }
 ```
 
+## Table
+
+| Key         | Action                    | Notes                        |
+| ----------- | ------------------------- | ---------------------------- |
+| `j` / `k`   | scroll one row            | repeats while held           |
+| `Space`     | page down                 | `PgUp` pages back            |
+| `g` / `G`   | jump to top / bottom      | clamps on short documents    |
+| `q`         | quit                      | also `Esc`                   |
+
+Alignment markers work too:
+
+| Left | Center | Right |
+| :--- | :----: | ----: |
+| a    | b      |     1 |
+| aaa  | bbb    |   100 |
+
 ---
 
 # Part one: prose sections

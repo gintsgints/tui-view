@@ -80,7 +80,8 @@ Register more specific views first — the first matching view wins.
 - **Markdown** (`markdown` feature) — headings, emphasis / strong /
   strikethrough, inline code and math, links and images, bullet + ordered
   lists (nested), task-list checkboxes, block quotes, fenced/indented code
-  blocks, thematic breaks. Reskin via `MarkdownView::with_theme(Theme { .. })`.
+  blocks, tables (bordered, width-aware, alignment-aware), thematic breaks.
+  Reskin via `MarkdownView::with_theme(Theme { .. })`.
 - **JSON** (`json` feature) — parses and pretty-prints with syntax
   highlighting (keys, strings, numbers, booleans, `null`, punctuation). Invalid
   JSON falls back to raw text under an error banner. Reskin via
