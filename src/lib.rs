@@ -33,6 +33,17 @@
 //! language that is not bundled can be added from any grammar crate without
 //! touching this crate — see the `plugins::treesitter` module docs.
 //!
+//! ## Archives
+//!
+//! The ZIP view (`plugins::zip::ZipView`) is opt-in behind the `zip` feature.
+//! It lists an archive's first level — the files and directories under its
+//! root, nested entries folded into the directory that holds them — reading
+//! only the central directory, so nothing is decompressed:
+//!
+//! ```toml
+//! tui-view = { version = "0.1", features = ["zip"] }
+//! ```
+//!
 //! ## Binary files
 //!
 //! ```no_run

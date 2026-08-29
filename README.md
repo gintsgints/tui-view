@@ -91,13 +91,42 @@ Register more specific views first — the first matching view wins.
 - **Hex** (`hex` feature) — offset / hex / ASCII dump. Claims any binary
   content through `ViewRegistry::find_for`, whatever the extension says, so no
   file is unopenable.
+- **Zip** (`zip` feature, opt-in) — lists an archive's first level: the files
+  and directories under its root, each directory folded up with the number of
+  entries it holds and their total size. Reads only the central directory, so
+  nothing is decompressed. Claims ZIP content through
+  `ViewRegistry::find_for`, so `.jar` / `.whl` / `.docx` list too. Reskin via
+  `ZipView::with_theme(ZipTheme { .. })`.
 - **Source code** (one `lang-*` feature per language) — parses with the
   language's [Tree-sitter](https://tree-sitter.github.io) grammar and paints
   from its `highlights.scm`. Reskin via
   `TreeSitterView::with_theme(language, SyntaxTheme { .. })`.
 
-Everything but the source-code view is on by default. Use
+Everything but the source-code and Zip views is on by default. Use
 `default-features = false` (plus the features you want) to trim what compiles.
+
+## Archives
+
+```toml
+tui-view = { version = "0.1", features = ["zip"] }
+```
+
+```
+cargo run --features zip --example viewer -- examples/files/sample.zip
+```
+
+```
+5 files in 3 directories · 8.9 KiB stored as 4.0 KiB (45%)
+
+docs/                                     1 item     5.4 KiB  2026-08-29 16:42
+src/                                      3 items    3.0 KiB  2026-08-29 16:42
+Cargo.toml                                              16 B  2026-08-29 16:42
+config.json                                            376 B  2026-08-29 16:42
+```
+
+Columns drop right to left as the viewport narrows. `ZipListing::read` exposes
+the same listing as data (`entries`, per-entry sizes, item counts, timestamps)
+for callers that want their own layout.
 
 ## Source code highlighting
 

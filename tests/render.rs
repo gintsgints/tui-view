@@ -192,3 +192,34 @@ fn every_sample_file_renders() {
         );
     }
 }
+
+#[test]
+#[cfg(feature = "zip")]
+fn archive_lists_its_first_level() {
+    let reg = ViewRegistry::with_defaults();
+    let path = Path::new("examples/files/sample.zip");
+    let bytes = std::fs::read(path).expect("read sample.zip");
+
+    // Content wins: an archive lists rather than falling through to the hex
+    // view, whatever the file is named.
+    let mut state =
+        ViewState::from_file_bytes(Path::new("mystery.dat"), bytes, &reg).expect("zip view");
+    assert_eq!(state.view().name(), "Zip");
+
+    let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    term.draw(|f| {
+        f.render_stateful_widget(
+            TuiView::new().block(Block::bordered()),
+            f.area(),
+            &mut state,
+        );
+    })
+    .unwrap();
+
+    let text = rows(&term).join("\n");
+    // Top-level entries only: `docs/` is listed, its contents are not.
+    assert!(text.contains("docs/"), "missing directory:\n{text}");
+    assert!(text.contains("Cargo.toml"), "missing file:\n{text}");
+    assert!(!text.contains("guide.md"), "nested entry listed:\n{text}");
+    assert!(text.contains("items"), "missing item count:\n{text}");
+}

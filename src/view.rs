@@ -110,7 +110,9 @@ impl ViewRegistry {
     /// With the default features this contains the Markdown, JSON, plain-text,
     /// and hex views, in that lookup order. With the `treesitter` feature the
     /// source-code views for the enabled `lang-*` grammars sit after JSON, so
-    /// the dedicated Markdown and JSON views keep their extensions.
+    /// the dedicated Markdown and JSON views keep their extensions. With the
+    /// `zip` feature the archive view sits just before the hex view, so an
+    /// archive lists instead of dumping.
     #[must_use]
     pub fn with_defaults() -> Self {
         let mut r = Self::new();
@@ -124,6 +126,10 @@ impl ViewRegistry {
         }
         #[cfg(feature = "plaintext")]
         r.register(Arc::new(crate::plugins::plaintext::PlainTextView::new()));
+        // Ahead of the hex view: both claim archives on content, and a
+        // listing beats a dump.
+        #[cfg(feature = "zip")]
+        r.register(Arc::new(crate::plugins::zip::ZipView::new()));
         #[cfg(feature = "hex")]
         r.register(Arc::new(crate::plugins::hex::HexView::new()));
         r

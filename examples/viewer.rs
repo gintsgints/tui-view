@@ -5,6 +5,8 @@
 //! open in the plain-text view. Source files are highlighted when the matching
 //! grammar is compiled in:
 //! `cargo run --features languages --example viewer -- src/lib.rs`
+//! ZIP archives list their first level with the `zip` feature:
+//! `cargo run --features zip --example viewer -- examples/files/sample.zip`
 //! Keys: ↑/↓ or j/k scroll · PgUp/PgDn or Space · g/G top/bottom · q quit.
 
 use std::io;
