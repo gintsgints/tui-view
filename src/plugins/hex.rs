@@ -9,12 +9,25 @@
 //! ```text
 //! 00000000  89 50 4e 47 0d 0a 1a 0a  00 00 00 0d 49 48 44 52  |.PNG........IHDR|
 //! ```
+//!
+//! When the file is known (see [`FileInfo`]) a small header sits above the
+//! dump with what the OS reports about it:
+//!
+//! ```text
+//! Opens with  Preview
+//! Size        1.2 MiB (1,234,567 bytes)
+//! Modified    2026-12-07 14:03:22 EET
+//! Created     2026-11-30 09:00:00 EET
+//! Accessed    2026-12-07 14:05:10 EET
+//! ────────────────────────────────────
+//! ```
 
 use std::fmt::Write as _;
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 
+use crate::info::{format_size, format_time, FileInfo};
 use crate::view::{is_binary, FormatView};
 
 /// Row widths the auto layout will choose between, widest first.
@@ -134,6 +147,46 @@ impl HexView {
         Line::from(spans)
     }
 
+    /// The file-info header: one `label  value` row per known fact, then a
+    /// rule across `width`.
+    fn header(&self, info: &FileInfo, width: u16) -> Text<'static> {
+        let opener = info.opener().map_or_else(
+            || Span::styled("no default application", self.theme.info_label),
+            |app| Span::styled(app.to_owned(), self.theme.info_value),
+        );
+        let mut rows = vec![
+            ("Opens with", opener),
+            (
+                "Size",
+                Span::styled(format_size(info.size()), self.theme.info_value),
+            ),
+        ];
+        let times = [
+            ("Modified", info.modified()),
+            ("Created", info.created()),
+            ("Accessed", info.accessed()),
+        ];
+        for (label, time) in times {
+            if let Some(time) = time {
+                rows.push((
+                    label,
+                    Span::styled(format_time(time), self.theme.info_value),
+                ));
+            }
+        }
+        let mut lines: Vec<Line<'static>> = rows
+            .into_iter()
+            .map(|(label, value)| {
+                Line::from(vec![
+                    Span::styled(format!("{label:<10}  "), self.theme.info_label),
+                    value,
+                ])
+            })
+            .collect();
+        lines.push(Line::styled("─".repeat(width as usize), self.theme.gutter));
+        Text::from(lines)
+    }
+
     fn ascii_style(&self, printable: bool) -> Style {
         if printable {
             self.theme.ascii
@@ -160,6 +213,10 @@ impl FormatView for HexView {
 
     fn render_bytes(&self, bytes: &[u8], width: u16) -> Text<'static> {
         self.dump(bytes, self.row_len(width))
+    }
+
+    fn file_header(&self, info: &FileInfo, width: u16) -> Option<Text<'static>> {
+        Some(self.header(info, width))
     }
 
     /// Claims every binary file, so unreadable content never reaches a text
@@ -190,8 +247,13 @@ pub struct HexTheme {
     pub ascii: Style,
     /// The `.` standing in for non-printable bytes.
     pub nonprintable: Style,
-    /// The `|` bars around the ASCII column.
+    /// The `|` bars around the ASCII column, and the rule under the file
+    /// header.
     pub gutter: Style,
+    /// Labels in the file header (`Size`, `Modified`, …).
+    pub info_label: Style,
+    /// Values in the file header.
+    pub info_value: Style,
 }
 
 impl Default for HexTheme {
@@ -203,6 +265,8 @@ impl Default for HexTheme {
             ascii: Style::new().fg(Color::Green),
             nonprintable: Style::new().fg(Color::DarkGray).add_modifier(Modifier::DIM),
             gutter: Style::new().fg(Color::Gray),
+            info_label: Style::new().fg(Color::DarkGray),
+            info_value: Style::new(),
         }
     }
 }
@@ -306,6 +370,32 @@ mod tests {
             plain(&HexView::new().render_bytes(b"", 80)),
             vec!["(empty)"]
         );
+    }
+
+    #[test]
+    fn header_lists_what_the_os_knows() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let info = FileInfo::new("logo.png", 2048)
+            .with_opener(Some("Preview"))
+            .with_modified(UNIX_EPOCH + Duration::from_secs(1_796_651_002));
+        let lines = plain(&HexView::new().file_header(&info, 20).unwrap());
+        assert_eq!(lines[0], "Opens with  Preview");
+        assert_eq!(lines[1], "Size        2.0 KiB (2,048 bytes)");
+        assert!(
+            lines[2].starts_with("Modified    2026-12-0"),
+            "{}",
+            lines[2]
+        );
+        // Unrecorded times are left out rather than shown empty.
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[3], "─".repeat(20));
+    }
+
+    #[test]
+    fn header_says_when_nothing_opens_the_file() {
+        let info = FileInfo::new("x.bin", 0).with_opener(None::<String>);
+        let lines = plain(&HexView::new().file_header(&info, 10).unwrap());
+        assert_eq!(lines[0], "Opens with  no default application");
     }
 
     #[test]

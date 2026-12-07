@@ -7,10 +7,11 @@ use ratatui::layout::Rect;
 use ratatui::text::Text;
 use ratatui::widgets::{Block, StatefulWidget, Widget};
 
+use crate::info::FileInfo;
 use crate::view::{FormatView, ViewRegistry};
 
-/// Retained state for a [`TuiView`]: the source bytes, its chosen view, the
-/// cached render, and the scroll position.
+/// Retained state for a [`TuiView`]: the source bytes, its chosen view, what
+/// is known about the file, the cached render, and the scroll position.
 ///
 /// Content is kept as raw bytes so views that care about them — the hex view —
 /// see the file exactly as it is on disk; text views decode it themselves.
@@ -22,6 +23,7 @@ use crate::view::{FormatView, ViewRegistry};
 pub struct ViewState {
     content: Vec<u8>,
     view: Arc<dyn FormatView>,
+    info: Option<FileInfo>,
     cache: Option<Cached>,
     scroll: usize,
     /// Text rows visible on the last draw, used to clamp paging/scrolling.
@@ -31,7 +33,11 @@ pub struct ViewState {
 struct Cached {
     width: u16,
     text: Text<'static>,
+    header: Option<Text<'static>>,
 }
+
+/// Content rows a header must leave free to be drawn at all.
+const MIN_CONTENT_ROWS: usize = 3;
 
 impl ViewState {
     /// Build state from raw `content` rendered by an explicit `view`.
@@ -47,6 +53,7 @@ impl ViewState {
         Self {
             content: bytes.into(),
             view,
+            info: None,
             cache: None,
             scroll: 0,
             viewport: 0,
@@ -74,6 +81,10 @@ impl ViewState {
     /// Binary content goes to whichever view claims it — the hex view, with
     /// the default registry — regardless of the path's extension. Returns
     /// `None` if nothing matches.
+    ///
+    /// The file's metadata is read from `path` into a [`FileInfo`], for views
+    /// that show a [`file_header`](FormatView::file_header); a path that
+    /// cannot be read leaves it unset.
     pub fn from_file_bytes(
         path: &std::path::Path,
         bytes: impl Into<Vec<u8>>,
@@ -81,7 +92,31 @@ impl ViewState {
     ) -> Option<Self> {
         let bytes = bytes.into();
         let view = registry.find_for(path, &bytes)?;
-        Some(Self::from_bytes(bytes, view))
+        let info = FileInfo::from_path(path).ok();
+        Some(Self {
+            info,
+            ..Self::from_bytes(bytes, view)
+        })
+    }
+
+    /// Attach what is known about the file, for the view's
+    /// [`file_header`](FormatView::file_header).
+    #[must_use]
+    pub fn with_file_info(mut self, info: FileInfo) -> Self {
+        self.set_file_info(Some(info));
+        self
+    }
+
+    /// Replace (or, with `None`, drop) the file info. Invalidates the cache.
+    pub fn set_file_info(&mut self, info: Option<FileInfo>) {
+        self.info = info;
+        self.cache = None;
+    }
+
+    /// What is known about the file, if anything.
+    #[must_use]
+    pub fn file_info(&self) -> Option<&FileInfo> {
+        self.info.as_ref()
     }
 
     /// The view rendering this content.
@@ -97,7 +132,9 @@ impl ViewState {
     }
 
     /// Replace the content with raw bytes, keeping the same view. Invalidates
-    /// the cache and resets scroll to the top.
+    /// the cache and resets scroll to the top. The [file info](Self::file_info)
+    /// is kept; update it with [`set_file_info`](Self::set_file_info) when the
+    /// bytes come from a different file.
     pub fn set_bytes(&mut self, bytes: impl Into<Vec<u8>>) {
         self.content = bytes.into();
         self.cache = None;
@@ -165,13 +202,21 @@ impl ViewState {
     }
 
     /// Ensure the cache matches `width`, rendering via the view if needed.
-    fn ensure(&mut self, width: u16) -> &Text<'static> {
+    fn ensure(&mut self, width: u16) -> &Cached {
         let stale = self.cache.as_ref().is_none_or(|c| c.width != width);
         if stale {
             let text = self.view.render_bytes(&self.content, width);
-            self.cache = Some(Cached { width, text });
+            let header = self
+                .info
+                .as_ref()
+                .and_then(|info| self.view.file_header(info, width));
+            self.cache = Some(Cached {
+                width,
+                text,
+                header,
+            });
         }
-        &self.cache.as_ref().unwrap().text
+        self.cache.as_ref().unwrap()
     }
 }
 
@@ -229,19 +274,108 @@ impl StatefulWidget for TuiView<'_> {
             return;
         }
 
-        state.viewport = inner.height;
-        // Render (or reuse) the wrapped text for this width, then clamp scroll.
-        let total = state.ensure(inner.width).height();
-        let max = total.saturating_sub(inner.height as usize);
+        // Render (or reuse) the wrapped text for this width.
+        let cached = state.ensure(inner.width);
+
+        // Pin the header, if any, over the content — unless it would crowd
+        // the content out.
+        let mut content = inner;
+        if let Some(header) = &cached.header {
+            let rows = header.lines.len();
+            if rows + MIN_CONTENT_ROWS <= inner.height as usize {
+                for (line, y) in header.lines.iter().zip(inner.y..) {
+                    buf.set_line(inner.x, y, line, inner.width);
+                }
+                // `rows` fits in `inner.height`, a u16, per the check above.
+                let rows = u16::try_from(rows).unwrap_or(inner.height);
+                content.y += rows;
+                content.height -= rows;
+            }
+        }
+
+        // Clamp scroll against the rows left for content.
+        let total = cached.text.height();
+        state.viewport = content.height;
+        let max = total.saturating_sub(content.height as usize);
         if state.scroll > max {
             state.scroll = max;
         }
 
         let text = &state.cache.as_ref().unwrap().text;
         let start = state.scroll;
-        let end = (start + inner.height as usize).min(text.lines.len());
-        for (line, y) in text.lines[start..end].iter().zip(inner.y..inner.bottom()) {
-            buf.set_line(inner.x, y, line, inner.width);
+        let end = (start + content.height as usize).min(text.lines.len());
+        for (line, y) in text.lines[start..end]
+            .iter()
+            .zip(content.y..content.bottom())
+        {
+            buf.set_line(content.x, y, line, content.width);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::text::Line;
+
+    /// Shows its file header as one line holding the path.
+    struct Headed;
+    impl FormatView for Headed {
+        fn name(&self) -> &'static str {
+            "Headed"
+        }
+        fn extensions(&self) -> &[&str] {
+            &[]
+        }
+        fn render(&self, content: &str, _width: u16) -> Text<'static> {
+            Text::from(content.to_owned())
+        }
+        fn file_header(&self, info: &FileInfo, _width: u16) -> Option<Text<'static>> {
+            Some(Text::from(Line::from(info.path().display().to_string())))
+        }
+    }
+
+    fn rows(buf: &Buffer) -> Vec<String> {
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    fn draw(state: &mut ViewState, height: u16) -> Vec<String> {
+        let area = Rect::new(0, 0, 10, height);
+        let mut buf = Buffer::empty(area);
+        TuiView::new().render(area, &mut buf, state);
+        rows(&buf)
+    }
+
+    #[test]
+    fn header_is_pinned_above_scrolling_content() {
+        let mut state = ViewState::new("a\nb\nc\nd\ne\nf", Arc::new(Headed))
+            .with_file_info(FileInfo::new("f.bin", 1));
+        assert_eq!(draw(&mut state, 4), ["f.bin", "a", "b", "c"]);
+        state.scroll_down(2);
+        assert_eq!(draw(&mut state, 4), ["f.bin", "c", "d", "e"]);
+        // The viewport excludes the header, so the last row is reachable.
+        state.scroll_to_bottom();
+        assert_eq!(draw(&mut state, 4), ["f.bin", "d", "e", "f"]);
+    }
+
+    #[test]
+    fn header_yields_to_a_short_viewport() {
+        let mut state =
+            ViewState::new("a\nb", Arc::new(Headed)).with_file_info(FileInfo::new("f.bin", 1));
+        assert_eq!(draw(&mut state, 3), ["a", "b", ""]);
+    }
+
+    #[test]
+    fn no_header_without_file_info() {
+        let mut state = ViewState::new("a\nb", Arc::new(Headed));
+        assert_eq!(draw(&mut state, 5), ["a", "b", "", "", ""]);
     }
 }

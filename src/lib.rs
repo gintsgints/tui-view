@@ -16,7 +16,9 @@
 //! `markdown` feature and is the reference plugin. The
 //! [hex view](plugins::hex::HexView) is the fallback for binary files: with
 //! [`ViewRegistry::find_for`] it claims any content that is not text, so no
-//! file is unopenable.
+//! file is unopenable. Opened with [`ViewState::from_file_bytes`], it shows a
+//! small header over the dump with what the OS knows about the file — the
+//! application that opens it, its size and its dates — see [`FileInfo`].
 //!
 //! ## Source code
 //!
@@ -102,6 +104,7 @@
 //! registry.register(Arc::new(PlainText));
 //! ```
 
+pub mod info;
 mod view;
 mod widget;
 
@@ -110,6 +113,7 @@ mod wrap;
 
 pub mod plugins;
 
+pub use info::FileInfo;
 pub use view::{is_binary, FormatView, ViewRegistry};
 pub use widget::{TuiView, ViewState};
 

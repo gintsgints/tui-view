@@ -90,7 +90,10 @@ Register more specific views first — the first matching view wins.
   preserved, long lines soft-wrapped to width.
 - **Hex** (`hex` feature) — offset / hex / ASCII dump. Claims any binary
   content through `ViewRegistry::find_for`, whatever the extension says, so no
-  file is unopenable.
+  file is unopenable. Opened from a file (`ViewState::from_file_bytes`, or a
+  `FileInfo` attached with `ViewState::with_file_info`), a small header above
+  the dump shows the application the OS opens it with, its size, and its
+  modified / created / accessed dates.
 - **Zip** (`zip` feature, opt-in) — lists an archive's first level: the files
   and directories under its root, each directory folded up with the number of
   entries it holds and their total size. Reads only the central directory, so

@@ -19,7 +19,7 @@ use ratatui::widgets::{Block, Padding};
 use ratatui::DefaultTerminal;
 use std::sync::Arc;
 use tui_view::plugins::plaintext::PlainTextView;
-use tui_view::{TuiView, ViewRegistry, ViewState};
+use tui_view::{FileInfo, TuiView, ViewRegistry, ViewState};
 
 fn main() -> io::Result<()> {
     let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) else {
@@ -35,7 +35,11 @@ fn main() -> io::Result<()> {
     let view = registry
         .find_for(&path, &content)
         .unwrap_or_else(|| Arc::new(PlainTextView::new()));
+    // File info (size, dates, default app) feeds the hex view's header.
     let mut state = ViewState::from_bytes(content, view);
+    if let Ok(info) = FileInfo::from_path(&path) {
+        state.set_file_info(Some(info));
+    }
     let title = format!(
         " {} — {} ",
         path.file_name().unwrap_or_default().to_string_lossy(),

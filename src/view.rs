@@ -11,6 +11,8 @@ use std::sync::Arc;
 
 use ratatui::text::Text;
 
+use crate::info::FileInfo;
+
 /// Bytes inspected when sniffing whether content is binary.
 const SNIFF_LEN: usize = 8192;
 
@@ -39,6 +41,19 @@ pub trait FormatView: Send + Sync {
     /// [`render`](FormatView::render), which is exact for UTF-8 input.
     fn render_bytes(&self, bytes: &[u8], width: u16) -> Text<'static> {
         self.render(&String::from_utf8_lossy(bytes), width)
+    }
+
+    /// A header pinned above the scrolling content, describing the file
+    /// itself rather than its contents, wrapped to `width` columns.
+    ///
+    /// Called when the [`ViewState`](crate::ViewState) knows the file — it was
+    /// built with [`from_file_bytes`](crate::ViewState::from_file_bytes) or
+    /// given a [`FileInfo`]. The header does not scroll and is dropped when
+    /// the viewport is too short to leave room for content. The default
+    /// implementation shows none.
+    fn file_header(&self, info: &FileInfo, width: u16) -> Option<Text<'static>> {
+        let _ = (info, width);
+        None
     }
 
     /// Whether this view handles `path`, matched on its extension.
